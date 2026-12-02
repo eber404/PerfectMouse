@@ -82,18 +82,11 @@ final class PerfectMouseEngine: ObservableObject {
     private let preferences: Preferences
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
-    private var tickTimer: Timer?
 
     @Published private(set) var state: EventTapState = .unavailable("Not started")
     @Published private(set) var fixCount = 0
-    @Published private(set) var latched = false
 
     var onStateChange: ((EventTapState) -> Void)?
-
-    private var ctrlSince: Date?
-    private var lastKeyActivity = Date.distantPast
-    private var injectedUntil = Date.distantPast
-    private var lastInject = Date.distantPast
 
     private let logURL = URL(fileURLWithPath: NSHomeDirectory() + "/Library/Logs/PerfectMouse.log")
 
@@ -110,8 +103,7 @@ final class PerfectMouseEngine: ObservableObject {
             .scrollWheel,
             .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
             .otherMouseDown, .otherMouseUp,
-            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-            .flagsChanged, .keyDown, .keyUp
+            .leftMouseDragged, .rightMouseDragged, .otherMouseDragged
         ]
         var mask: UInt64 = 0
         for type in interest { mask |= (UInt64(1) << UInt64(type.rawValue)) }
@@ -154,8 +146,6 @@ final class PerfectMouseEngine: ObservableObject {
         CGEvent.tapEnable(tap: newTap, enable: true)
         state = .active
         log("event tap active")
-
-        startTicking()
     }
 
     private func fail(_ message: String) {
@@ -170,43 +160,22 @@ final class PerfectMouseEngine: ObservableObject {
         log("tap re-enabled")
     }
 
-    private func startTicking() {
-        guard tickTimer == nil else { return }
-        tickTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() }
-        RunLoop.current.add(tickTimer!, forMode: .common)
-    }
-
     // MARK: Event handling
 
     private func handle(type: CGEventType, event: CGEvent) {
-        if type == .keyDown || type == .keyUp {
-            lastKeyActivity = Date()
-            return
-        }
-
-        if type == .flagsChanged {
-            guard Date() > injectedUntil else { return }
-            if event.flags.contains(.maskControl) {
-                if ctrlSince == nil { ctrlSince = Date() }
-            } else {
-                ctrlSince = nil
-                if latched { setLatched(false) }
-            }
-            return
-        }
-
         if type == .scrollWheel {
             processScroll(event)
         }
 
-        guard latched, event.flags.contains(.maskControl) else { return }
+        guard preferences.ctrlFixEnabled, event.flags.contains(.maskControl),
+              !CGEventSource.keyState(.hidSystemState, key: 59), // Left Control
+              !CGEventSource.keyState(.hidSystemState, key: 62)  // Right Control
+        else { return }
 
         event.flags.remove(.maskControl)
 
         if type == .leftMouseDown || type == .rightMouseDown || type == .otherMouseDown {
-            if Date().timeIntervalSince(lastInject) > 1.0 {
-                clearStuckControl()
-            }
+            fixCount += 1
         }
     }
 
@@ -222,55 +191,6 @@ final class PerfectMouseEngine: ObservableObject {
         let fields: [CGEventField] = [.scrollWheelEventDeltaAxis1, .scrollWheelEventDeltaAxis2]
         for field in fields {
             event.setIntegerValueField(field, value: -event.getIntegerValueField(field))
-        }
-    }
-
-    // MARK: Latch watchdog
-
-    private func tick() {
-        guard preferences.ctrlFixEnabled else {
-            ctrlSince = nil
-            if latched { setLatched(false) }
-            return
-        }
-
-        let ctrlFlag = CGEventSource.flagsState(.combinedSessionState).contains(.maskControl)
-
-        if !ctrlFlag {
-            ctrlSince = nil
-            if latched { setLatched(false) }
-            return
-        }
-
-        if ctrlSince == nil { ctrlSince = Date() }
-
-        guard !latched, let since = ctrlSince else { return }
-        guard Date().timeIntervalSince(since) > 2.5,
-              Date().timeIntervalSince(lastKeyActivity) > 2.5,
-              Date() > injectedUntil
-        else { return }
-
-        setLatched(true)
-        fixCount += 1
-        log("CTRL LATCH DETECTED after \(String(format: "%.1f", Date().timeIntervalSince(since)))s, cleaning")
-        clearStuckControl()
-    }
-
-    private func setLatched(_ value: Bool) {
-        guard latched != value else { return }
-        latched = value
-        if !value { log("latch cleared") }
-    }
-
-    private func clearStuckControl() {
-        lastInject = Date()
-        injectedUntil = Date().addingTimeInterval(0.4)
-
-        guard let source = CGEventSource(stateID: .hidSystemState) else { return }
-        for key: CGKeyCode in [59, 62] {
-            let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false)
-            up?.flags = []
-            up?.post(tap: .cghidEventTap)
         }
     }
 
@@ -424,10 +344,6 @@ final class StatusBarController {
             self?.refresh()
         }.store(in: &subscriptions)
 
-        engine.objectWillChange.sink { [weak self] _ in
-            self?.refresh()
-        }.store(in: &subscriptions)
-
         refresh()
     }
 
@@ -449,7 +365,7 @@ final class StatusBarController {
         let symbol: String
         switch engine.state {
         case .active:
-            symbol = engine.latched ? "checkmark.circle.fill" : "computermouse"
+            symbol = "computermouse"
         case .unavailable:
             symbol = "exclamationmark.triangle.fill"
         }

@@ -16,7 +16,7 @@ Allow PerfectMouse in **System Settings → Privacy & Security → Accessibility
 
 ## Use
 
-Open PerfectMouse in the menu bar. Set **Natural scrolling** for each device. If the Ctrl fix interrupts a long Ctrl hold, turn it off in the same menu.
+Open PerfectMouse in the menu bar. Set **Natural scrolling** for each device. The Ctrl fix removes a stray Control flag from mouse events when macOS reports both Control keys released. You can turn it off in the same menu.
 
 ## Uninstall
 
